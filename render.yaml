@@ -1,0 +1,36 @@
+# Blueprint de Render: servicio web de la API
+services:
+  - type: web
+    name: rutau-api
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: DB_URL
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: AI_API_KEY
+        sync: false
+      - key: AI_BASE_URL
+        sync: false
+      - key: AI_MODEL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ADMIN_EMAIL
+        value: admin@rutau.edu.pe
+      - key: CORS_ORIGINS
+        value: https://rutau-web.netlify.app
+      - key: MCP_ENABLED
+        value: "false"
+      - key: DB_POOL_SIZE
+        value: "3"
+      - key: TZ
+        value: America/Lima
+      - key: JAVA_TOOL_OPTIONS
+        value: "-XX:MaxRAMPercentage=70 -XX:+UseSerialGC -Duser.timezone=America/Lima"
