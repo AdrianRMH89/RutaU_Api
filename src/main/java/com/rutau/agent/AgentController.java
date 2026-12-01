@@ -18,6 +18,11 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Arrays;
 import java.util.List;
+import com.rutau.agent.dto.VoiceResponse;
+import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.multipart.MultipartFile;
+import java.io.IOException;
 
 // US21-US24 - Endpoint del agente de IA. Requiere token (anyRequest().authenticated()).
 @RestController
@@ -27,6 +32,7 @@ public class AgentController {
 
     private final AgentService agentService;
     private final ObjectProvider<ToolCallbackProvider> mcpTools;
+    private final VoiceService voiceService;
 
     @PostMapping("/chat")
     public ChatResponse chat(@Valid @RequestBody ChatRequest request, Authentication auth) {
@@ -37,6 +43,18 @@ public class AgentController {
     public ResponseEntity<Void> reset(Authentication auth) {
         agentService.reset(auth.getName());
         return ResponseEntity.noContent().build();
+    }
+
+    // US24 - Botón Confirmar de la pantalla del asistente
+    @PostMapping("/confirm")
+    public ChatResponse confirm(Authentication auth) {
+        return agentService.confirm(auth.getName());
+    }
+
+    // US24 - Botón Cancelar
+    @PostMapping("/cancel")
+    public ChatResponse cancel(Authentication auth) {
+        return agentService.cancel(auth.getName());
     }
 
     // Semana 13 - Lista las herramientas que trajo el servidor MCP (vacía si MCP está apagado)
@@ -51,5 +69,11 @@ public class AgentController {
                 .map(tool -> tool.getToolDefinition().name())
                 .sorted()
                 .toList();
+    }
+
+    // Voz del agente: recibe una grabación y responde con texto y audio
+    @PostMapping(value = "/voice", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public VoiceResponse voice(@RequestParam("audio") MultipartFile audio, Authentication auth) throws IOException {
+        return voiceService.talk(auth.getName(), audio);
     }
 }

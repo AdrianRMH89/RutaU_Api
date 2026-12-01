@@ -63,4 +63,9 @@ public final class LimaZones {
         }
         return sectorTrip.equals(sectorStop) || NEIGHBOURS.get(sectorTrip).contains(sectorStop);
     }
+
+    // ¿Es un distrito de Lima que el sistema conoce? (para validar lo que dice el agente)
+    public static boolean isKnown(String district) {
+        return district != null && SECTOR_BY_DISTRICT.containsKey(normalize(district));
+    }
 }
