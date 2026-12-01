@@ -37,6 +37,8 @@ import com.rutau.agent.PendingActionStore;
 import com.rutau.agent.dto.PendingAction;
 import com.rutau.dto.request.TripStopRequestDTO;
 import com.rutau.util.LimaZones;
+import com.rutau.dto.request.SeatRequestCreateDTO;
+import com.rutau.dto.response.TripStopResponseDTO;
 
 // US24 - El conductor publica un viaje o responde una solicitud con un comando en lenguaje natural.
 // Las tools reutilizan TripService y SeatRequestService: las reglas de negocio (vehículo, capacidad,
@@ -47,6 +49,7 @@ public class DriverAgentTools {
 
     private static final DateTimeFormatter FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
     private static final String PUBLISH = "PUBLISH_TRIP";
+    private static final String SEAT = "REQUEST_SEAT";
 
     private final TripService tripService;
     private final SeatRequestService seatRequestService;
@@ -55,6 +58,7 @@ public class DriverAgentTools {
     private final CurrentUser currentUser;
     private final AgentActionTracker tracker;
     private final PendingActionStore pendingStore;
+
 
     // ==================== Publicar un viaje ====================
 
@@ -177,6 +181,117 @@ public class DriverAgentTools {
         }
     }
 
+    // ==================== Pedir asiento como pasajero (US21) ====================
+
+    @Tool(description = """
+            Inicia la solicitud de un asiento como PASAJERO en el viaje de otro conductor. No requiere vehículo.
+            NO la envía: devuelve CONFIRMATION_REQUIRED con el resumen, AMBIGUOUS si varios viajes coinciden,
+            NOT_FOUND si ninguno coincide o MISSING_DATA si falta indicar el viaje.
+            Usa el id del viaje que salió en los resultados de la búsqueda; si no lo tienes, usa origen, destino y fecha.
+            """)
+    public ActionResult requestSeatRequest(
+            @ToolParam(description = "Id del viaje (campo id de los resultados de searchTrips)", required = false) Long tripId,
+            @ToolParam(description = "Parte del lugar de salida del viaje, ej. 'Plaza Dos de Mayo'", required = false) String origin,
+            @ToolParam(description = "Parte del destino del viaje, ej. 'UPC San Miguel'", required = false) String destination,
+            @ToolParam(description = "Fecha del viaje AAAA-MM-DD, solo si el usuario la indica", required = false) LocalDate date,
+            @ToolParam(description = "Parada donde quiere subir; vacío si sube en el origen", required = false) String pickup) {
+        return tracker.record(seat(tripId, origin, destination, date, pickup, false));
+    }
+
+    @Tool(description = """
+            Envía la solicitud de asiento cuando el usuario YA confirmó (dijo sí, confirmo, dale).
+            Usa exactamente el mismo viaje y parada que confirmó. Devuelve DONE si quedó enviada.
+            """)
+    public ActionResult confirmSeatRequest(
+            @ToolParam(description = "Id del viaje", required = false) Long tripId,
+            @ToolParam(description = "Parte del lugar de salida", required = false) String origin,
+            @ToolParam(description = "Parte del destino", required = false) String destination,
+            @ToolParam(description = "Fecha del viaje AAAA-MM-DD", required = false) LocalDate date,
+            @ToolParam(description = "Parada donde sube; vacío si sube en el origen", required = false) String pickup) {
+        return tracker.record(seat(tripId, origin, destination, date, pickup, true));
+    }
+
+    private ActionResult seat(Long tripId, String origin, String destination, LocalDate date,
+                              String pickup, boolean confirmed) {
+        requireStudent();
+        Long me = currentUser.get().getId();
+
+        // 1) Encontrar el viaje: por id (de la búsqueda) o por origen/destino/fecha
+        TripResponseDTO trip;
+        try {
+            if (tripId != null) {
+                trip = tripService.getById(tripId);
+            } else {
+                if (isBlank(origin) && isBlank(destination)) {
+                    return new ActionResult(SEAT, "MISSING_DATA", "Falta indicar el viaje: origen, destino o fecha", null);
+                }
+                List<TripResponseDTO> matches = tripService.getActiveTrips().stream()
+                        .filter(t -> !t.driverId().equals(me))
+                        .filter(t -> isBlank(origin) || normalize(t.origin()).contains(normalize(origin)))
+                        .filter(t -> isBlank(destination) || normalize(t.destination()).contains(normalize(destination)))
+                        .filter(t -> date == null || t.departureTime().toLocalDate().equals(date))
+                        .toList();
+                if (matches.isEmpty()) {
+                    return new ActionResult(SEAT, "NOT_FOUND", "No encontré un viaje disponible con esos datos", null);
+                }
+                if (matches.size() > 1) {
+                    String options = String.join("; ", matches.stream().limit(5).map(this::describe).toList());
+                    return new ActionResult(SEAT, "AMBIGUOUS",
+                            "Hay " + matches.size() + " viajes que coinciden: " + options, null);
+                }
+                trip = matches.get(0);
+            }
+        } catch (RuntimeException ex) {
+            return error(SEAT, ex);   // ej. el viaje no existe
+        }
+
+        // 2) Validaciones rápidas para avisar antes de confirmar (el servicio las repite al enviar)
+        if (trip.driverId().equals(me)) {
+            return new ActionResult(SEAT, "ERROR", "No puedes solicitar un asiento en tu propio viaje", null);
+        }
+        if (trip.availableSeats() == null || trip.availableSeats() <= 0) {
+            return new ActionResult(SEAT, "ERROR", "Ese viaje ya no tiene asientos disponibles", null);
+        }
+
+        // 3) Parada (US11): si no la dice, sube en el origen
+        Long stopId = null;
+        String where = "en el origen (" + trip.origin() + ")";
+        if (!isBlank(pickup)) {
+            List<TripStopResponseDTO> stops = trip.stops() == null ? List.of() : trip.stops();
+            TripStopResponseDTO stop = stops.stream()
+                    .filter(s -> normalize(s.address()).contains(normalize(pickup))
+                            || normalize(pickup).contains(normalize(s.address())))
+                    .findFirst().orElse(null);
+            if (stop == null) {
+                String list = stops.isEmpty() ? "este viaje no tiene paradas"
+                        : "paradas del viaje: " + String.join(", ", stops.stream().map(TripStopResponseDTO::address).toList());
+                return new ActionResult(SEAT, "MISSING_DATA", "No encontré esa parada; " + list, null);
+            }
+            stopId = stop.id();
+            where = "en la parada " + stop.address();
+        }
+
+        String summary = "Asiento en %s, subes %s, S/ %s".formatted(describe(trip), where, trip.pricePerSeat());
+        SeatRequestCreateDTO dto = new SeatRequestCreateDTO(trip.id(), false, stopId);
+
+        if (!confirmed) {
+            pendingStore.save(currentUsername(), new PendingAction(SEAT, null, null, dto, summary));
+            return new ActionResult(SEAT, "CONFIRMATION_REQUIRED", summary, null);
+        }
+        try {
+            SeatRequestResponseDTO saved = seatRequestService.request(dto);   // US03/US20: notifica al conductor
+            pendingStore.clear(currentUsername());
+            return new ActionResult(SEAT, "DONE", summary, saved.id());
+        } catch (RuntimeException ex) {
+            return error(SEAT, ex);   // ej. ya lo solicitaste, viaje lleno o cruce de horarios
+        }
+    }
+
+    private String describe(TripResponseDTO t) {
+        return "%s → %s del %s con %s".formatted(t.origin(), t.destination(),
+                t.departureTime().format(FMT), t.driverName());
+    }
+
     // ==================== Responder solicitudes ====================
 
     @Tool(description = """
@@ -269,6 +384,11 @@ public class DriverAgentTools {
     public ActionResult execute(PendingAction p) {
         requireStudent();
         try {
+            if (SEAT.equals(p.type())) {
+                SeatRequestResponseDTO saved = seatRequestService.request(p.seat());
+                return new ActionResult(SEAT, "DONE", p.summary(), saved.id());
+            }
+
             if (PUBLISH.equals(p.type())) {
                 TripResponseDTO trip = tripService.publish(p.trip());
                 return new ActionResult(PUBLISH, "DONE", p.summary(), trip.id());
