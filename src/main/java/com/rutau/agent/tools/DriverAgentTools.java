@@ -33,6 +33,11 @@ import com.rutau.repository.VehicleRepository;
 import com.rutau.security.CurrentUser;
 import com.rutau.agent.AgentActionTracker;
 
+import com.rutau.agent.PendingActionStore;
+import com.rutau.agent.dto.PendingAction;
+import com.rutau.dto.request.TripStopRequestDTO;
+import com.rutau.util.LimaZones;
+
 // US24 - El conductor publica un viaje o responde una solicitud con un comando en lenguaje natural.
 // Las tools reutilizan TripService y SeatRequestService: las reglas de negocio (vehículo, capacidad,
 // bloqueo de asientos, notificaciones) siguen en los servicios.
@@ -49,45 +54,53 @@ public class DriverAgentTools {
     private final VehicleRepository vehicleRepository;
     private final CurrentUser currentUser;
     private final AgentActionTracker tracker;
+    private final PendingActionStore pendingStore;
 
     // ==================== Publicar un viaje ====================
+
+    // US11 - Parada intermedia que dicta el usuario (lugar + distrito)
+    public record StopInput(
+            @ToolParam(description = "Lugar de la parada, ej. UPC Monterrico") String place,
+            @ToolParam(description = "Distrito de Lima de la parada, ej. Santiago de Surco") String district) {}
 
     @Tool(description = """
             Inicia la publicación de un viaje como conductor.
             NO lo publica: devuelve CONFIRMATION_REQUIRED con el resumen para que el usuario confirme,
-            o MISSING_DATA con los datos que faltan. Llámala aunque falten datos.
+            o MISSING_DATA con los datos que faltan. Llámala aunque falten datos y cada vez que el usuario cambie un dato.
             """)
     public ActionResult requestPublishTrip(
             @ToolParam(description = "Lugar de salida", required = false) String origin,
             @ToolParam(description = "Destino", required = false) String destination,
-            @ToolParam(description = "Distrito de salida; si no lo dice, el distrito del origen", required = false) String zone,
+            @ToolParam(description = "Distrito de Lima de salida, ej. Chorrillos para UPC Villa", required = false) String zone,
             @ToolParam(description = "Fecha de salida AAAA-MM-DD", required = false) LocalDate date,
             @ToolParam(description = "Hora de salida HH:mm", required = false) LocalTime time,
             @ToolParam(description = "Asientos que ofrece", required = false) Integer seats,
-            @ToolParam(description = "Precio por asiento en soles", required = false) BigDecimal pricePerSeat) {
-        return tracker.record(publish(origin, destination, zone, date, time, seats, pricePerSeat, false));
+            @ToolParam(description = "Precio por asiento en soles", required = false) BigDecimal pricePerSeat,
+            @ToolParam(description = "Paradas intermedias en el orden de la ruta (máximo 5); vacío si no hay", required = false) List<StopInput> stops) {
+        return tracker.record(publish(origin, destination, zone, date, time, seats, pricePerSeat, stops, false));
     }
 
     @Tool(description = """
             Publica el viaje cuando el usuario YA confirmó (dijo sí, confirmo, dale).
-            Es la única forma de publicar. Usa exactamente los mismos datos que confirmó. Devuelve DONE si quedó publicado.
+            Usa exactamente los mismos datos que confirmó, incluidas las paradas. Devuelve DONE si quedó publicado.
             """)
     public ActionResult confirmPublishTrip(
             @ToolParam(description = "Lugar de salida") String origin,
             @ToolParam(description = "Destino") String destination,
-            @ToolParam(description = "Distrito de salida") String zone,
+            @ToolParam(description = "Distrito de Lima de salida") String zone,
             @ToolParam(description = "Fecha de salida AAAA-MM-DD") LocalDate date,
             @ToolParam(description = "Hora de salida HH:mm") LocalTime time,
             @ToolParam(description = "Asientos que ofrece") Integer seats,
-            @ToolParam(description = "Precio por asiento en soles") BigDecimal pricePerSeat) {
-        return tracker.record(publish(origin, destination, zone, date, time, seats, pricePerSeat, true));
+            @ToolParam(description = "Precio por asiento en soles") BigDecimal pricePerSeat,
+            @ToolParam(description = "Paradas intermedias confirmadas; vacío si no hay", required = false) List<StopInput> stops) {
+        return tracker.record(publish(origin, destination, zone, date, time, seats, pricePerSeat, stops, true));
     }
 
     private ActionResult publish(String origin, String destination, String zone, LocalDate date, LocalTime time,
-                                 Integer seats, BigDecimal price, boolean confirmed) {
+                                 Integer seats, BigDecimal price, List<StopInput> stops, boolean confirmed) {
         requireStudent();
 
-        // US06 - Sin vehículo registrado no se puede publicar (se avisa antes de pedir confirmación)
+        // US06 - Sin vehículo registrado no se puede publicar
         Vehicle vehicle = vehicleRepository.findByOwnerId(currentUser.get().getId()).orElse(null);
         if (vehicle == null) {
             return new ActionResult(PUBLISH, "ERROR",
@@ -98,6 +111,7 @@ public class DriverAgentTools {
         List<String> missing = new ArrayList<>();
         if (isBlank(origin)) missing.add("origen");
         if (isBlank(destination)) missing.add("destino");
+        if (!LimaZones.isKnown(zone)) missing.add("distrito de salida (ej. Chorrillos, Santiago de Surco)");
         if (date == null) missing.add("fecha");
         if (time == null) missing.add("hora");
         if (seats == null) missing.add("asientos");
@@ -106,7 +120,7 @@ public class DriverAgentTools {
             return new ActionResult(PUBLISH, "MISSING_DATA", "Falta: " + String.join(", ", missing), null);
         }
 
-        String tripZone = isBlank(zone) ? origin.trim() : zone.trim();
+        String tripZone = zone.trim();
         LocalDateTime departure = LocalDateTime.of(date, time);
         if (!departure.isAfter(LocalDateTime.now())) {
             return new ActionResult(PUBLISH, "ERROR", "La fecha y hora de salida deben ser futuras", null);
@@ -114,25 +128,52 @@ public class DriverAgentTools {
         if (seats < 1 || price.signum() < 0) {
             return new ActionResult(PUBLISH, "ERROR", "Los asientos deben ser al menos 1 y el precio no puede ser negativo", null);
         }
-
-        // US06 - No se pueden ofrecer más asientos que la capacidad del vehículo
         if (seats > vehicle.getCapacity()) {
             return new ActionResult(PUBLISH, "ERROR",
                     "Tu vehículo tiene capacidad para " + vehicle.getCapacity() + " asiento(s)", null);
         }
 
-        String summary = "%s → %s (zona %s), %s, %d asiento(s), S/ %s por asiento".formatted(
-                origin.trim(), destination.trim(), tripZone, departure.format(FMT), seats, price);
+        // US11 - Paradas: máximo 5, distrito conocido y dentro de la ruta
+        List<TripStopRequestDTO> stopDtos = new ArrayList<>();
+        List<String> stopNames = new ArrayList<>();
+        if (stops != null) {
+            if (stops.size() > 5) {
+                return new ActionResult(PUBLISH, "ERROR", "Puedes agregar como máximo 5 paradas", null);
+            }
+            for (StopInput s : stops) {
+                if (s == null || isBlank(s.place())) continue;
+                if (!LimaZones.isKnown(s.district())) {
+                    return new ActionResult(PUBLISH, "MISSING_DATA",
+                            "Falta el distrito de la parada " + s.place().trim(), null);
+                }
+                if (!LimaZones.isOnRoute(tripZone, s.district())) {
+                    return new ActionResult(PUBLISH, "ERROR", "La parada " + s.place().trim() + " ("
+                            + s.district().trim() + ") queda fuera de la ruta de un viaje que sale de " + tripZone, null);
+                }
+                stopDtos.add(new TripStopRequestDTO(s.place().trim(), s.district().trim()));
+                stopNames.add(s.place().trim() + " (" + s.district().trim() + ")");
+            }
+        }
+
+        String summary = "%s → %s (zona %s)%s, %s, %d asiento(s), S/ %s por asiento".formatted(
+                origin.trim(), destination.trim(), tripZone,
+                stopNames.isEmpty() ? "" : ", con parada en " + String.join(", ", stopNames),
+                departure.format(FMT), seats, price);
+
+        TripRequestDTO trip = new TripRequestDTO(origin.trim(), destination.trim(), tripZone,
+                departure, seats, price, stopDtos);
 
         if (!confirmed) {
+            // Queda pendiente: el botón Confirmar o un «sí» lo ejecutan con estos mismos datos
+            pendingStore.save(currentUsername(), new PendingAction(PUBLISH, trip, null, summary));
             return new ActionResult(PUBLISH, "CONFIRMATION_REQUIRED", summary, null);
         }
         try {
-            TripResponseDTO trip = tripService.publish(new TripRequestDTO(
-                    origin.trim(), destination.trim(), tripZone, departure, seats, price, List.of()));
-            return new ActionResult(PUBLISH, "DONE", summary, trip.id());
+            TripResponseDTO saved = tripService.publish(trip);
+            pendingStore.clear(currentUsername());
+            return new ActionResult(PUBLISH, "DONE", summary, saved.id());
         } catch (RuntimeException ex) {
-            return error(PUBLISH, ex);   // ej. sin vehículo o más asientos que la capacidad (US06)
+            return error(PUBLISH, ex);
         }
     }
 
@@ -191,6 +232,7 @@ public class DriverAgentTools {
                 accept ? "Aceptar" : "Rechazar", r.passengerName(), r.route(), r.departure());
 
         if (!confirmed) {
+            pendingStore.save(currentUsername(), new PendingAction(type, null, r.requestId(), summary));
             return new ActionResult(type, "CONFIRMATION_REQUIRED", summary, null);
         }
         try {
@@ -221,6 +263,29 @@ public class DriverAgentTools {
     private PendingRequest toPending(SeatRequestResponseDTO r) {
         return new PendingRequest(r.id(), r.passengerName(), r.origin() + " → " + r.destination(),
                 r.departureTime().format(FMT), r.pickupPoint() != null ? r.pickupPoint() : "origen");
+    }
+
+    // US24 - Ejecuta la acción que el usuario confirmó con el botón (no depende del modelo)
+    public ActionResult execute(PendingAction p) {
+        requireStudent();
+        try {
+            if (PUBLISH.equals(p.type())) {
+                TripResponseDTO trip = tripService.publish(p.trip());
+                return new ActionResult(PUBLISH, "DONE", p.summary(), trip.id());
+            }
+            if ("ACCEPT_REQUEST".equals(p.type())) {
+                seatRequestService.accept(p.requestId());
+            } else {
+                seatRequestService.reject(p.requestId());
+            }
+            return new ActionResult(p.type(), "DONE", p.summary(), p.requestId());
+        } catch (RuntimeException ex) {
+            return error(p.type(), ex);
+        }
+    }
+
+    private String currentUsername() {
+        return SecurityContextHolder.getContext().getAuthentication().getName();
     }
 
     // Solo un estudiante (rol USER) publica viajes o responde solicitudes; el administrador no.
