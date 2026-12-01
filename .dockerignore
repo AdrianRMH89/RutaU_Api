@@ -4,3 +4,4 @@ target/
 .git/
 postman/
 HELP.md
+.env
