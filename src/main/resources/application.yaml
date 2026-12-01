@@ -21,6 +21,12 @@ spring:
     hikari:
       maximum-pool-size: ${DB_POOL_SIZE:10}
 
+  # Voz del agente: tamaño máximo de las grabaciones que envía la web
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 5MB
+
   jpa:
     hibernate:
       ddl-auto: ${DDL_AUTO:update}    # update conserva los datos
@@ -38,6 +44,16 @@ spring:
         options:
           model: ${AI_MODEL:gpt-4.1-mini}
           temperature: 0              # 0 = respuestas más fieles a los datos (recomendado para agentes)
+      # Voz del agente (reto): voz a texto y texto a voz con OpenAI
+      audio:
+        transcription:
+          options:
+            model: ${AI_STT_MODEL:gpt-4o-mini-transcribe}
+        speech:
+          options:
+            model: ${AI_TTS_MODEL:gpt-4o-mini-tts}
+            voice: ${AI_TTS_VOICE:alloy}
+            response-format: mp3
 
     retry:
       max-attempts: 2
