@@ -1,5 +1,6 @@
 package com.rutau.agent.tools;
 
+import com.rutau.agent.AgentActionTracker;
 import com.rutau.agent.dto.RouteSummary;
 import com.rutau.agent.dto.ScheduleRecommendation;
 import com.rutau.dto.response.DemandReportResponseDTO;
@@ -25,6 +26,7 @@ public class DemandAgentTools {
 
     private final StatsService statsService;
     private final AdminReportService adminReportService;
+    private final AgentActionTracker tracker;
 
     @Tool(description = """
             Recomienda los mejores horarios para publicar un viaje según la demanda registrada.
@@ -34,6 +36,7 @@ public class DemandAgentTools {
     public ScheduleRecommendation recommendSchedule(
             @ToolParam(description = "Distrito o zona del conductor, solo si la menciona", required = false)
             String zone) {
+        tracker.queried("recommendSchedule");
 
         ScheduleComparisonResponseDTO byZone = statsService.compareSchedules(zone);
         if (Boolean.TRUE.equals(byZone.enoughData())) {
@@ -59,6 +62,7 @@ public class DemandAgentTools {
     public RouteSummary weeklyRouteSummary(
             @ToolParam(description = "Primer día de la semana en formato AAAA-MM-DD, solo si el usuario pide una semana concreta",
                     required = false) LocalDate weekStart) {
+        tracker.queried("weeklyRouteSummary");
 
         // US23 - Escenario alternativo: semana específica del pasado
         LocalDate from = weekStart != null ? weekStart : LocalDate.now(LIMA).minusDays(6);

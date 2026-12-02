@@ -2,6 +2,7 @@ package com.rutau.agent;
 
 import com.rutau.agent.dto.ChatRequest;
 import com.rutau.agent.dto.ChatResponse;
+import com.rutau.agent.tools.AccountAgentTools;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.ai.tool.ToolCallback;
@@ -33,6 +34,13 @@ public class AgentController {
     private final AgentService agentService;
     private final ObjectProvider<ToolCallbackProvider> mcpTools;
     private final VoiceService voiceService;
+    private final AccountAgentTools accountTools;
+
+    // Saludo con contexto al abrir el asistente (solicitudes por responder, próximo viaje, novedades)
+    @GetMapping("/welcome")
+    public AccountAgentTools.WelcomeResponse welcome() {
+        return accountTools.welcome();
+    }
 
     @PostMapping("/chat")
     public ChatResponse chat(@Valid @RequestBody ChatRequest request, Authentication auth) {

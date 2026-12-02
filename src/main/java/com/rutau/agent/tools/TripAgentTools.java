@@ -1,5 +1,6 @@
 package com.rutau.agent.tools;
 
+import com.rutau.agent.AgentActionTracker;
 import com.rutau.agent.dto.TripSearchResult;
 import com.rutau.agent.dto.TripSummary;
 import com.rutau.dto.response.TripResponseDTO;
@@ -35,6 +36,7 @@ public class TripAgentTools {
     private final TripSearchService tripSearchService;
     private final CurrentUser currentUser;
     private final Messages messages;
+    private final AgentActionTracker tracker;
 
     @Tool(description = """
             Busca viajes disponibles por origen, destino, fecha, rango de hora, zona y precio máximo.
@@ -58,6 +60,7 @@ public class TripAgentTools {
 
         // Diagnóstico: confirma en la consola que el modelo llamó a la tool
         log.info(">>> TOOL searchTrips llamada: origen={}, destino={}, fecha={}", origin, destination, date);
+        tracker.queried("searchTrips");
 
         // US21 - Escenario de error: sin destino no se busca; el agente debe preguntarlo
         if (isBlank(destination)) {
