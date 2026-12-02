@@ -1,5 +1,6 @@
 package com.rutau.agent;
 
+import com.rutau.agent.tools.AccountAgentTools;
 import com.rutau.agent.tools.DemandAgentTools;
 import com.rutau.agent.tools.DriverAgentTools;
 import com.rutau.agent.tools.TripAgentTools;
@@ -36,10 +37,11 @@ public class AgentConfig {
                           TripAgentTools tripTools,
                           DemandAgentTools demandTools,
                           DriverAgentTools driverTools,
+                          AccountAgentTools accountTools,
                           ObjectProvider<ToolCallbackProvider> mcpTools,
                           @Value("classpath:prompts/system-prompt.md") Resource systemPrompt) {
         // Tools locales (@Tool) + las del servidor MCP, si está activo (MCP_ENABLED=true)
-        List<Object> tools = new ArrayList<>(List.of(tripTools, demandTools, driverTools));
+        List<Object> tools = new ArrayList<>(List.of(tripTools, demandTools, driverTools, accountTools));
         mcpTools.ifAvailable(tools::add);
 
         return builder

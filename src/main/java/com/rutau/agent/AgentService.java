@@ -3,6 +3,7 @@ package com.rutau.agent;
 import com.rutau.agent.dto.ActionResult;
 import com.rutau.agent.dto.ChatResponse;
 import com.rutau.agent.dto.PendingAction;
+import com.rutau.agent.dto.TripSummary;
 import com.rutau.agent.tools.DriverAgentTools;
 import com.rutau.model.User;
 import com.rutau.repository.VehicleRepository;
@@ -31,7 +32,9 @@ public class AgentService {
     // US24 - Palabras con las que el usuario confirma o cancela (escribiendo o hablando, en español o inglés)
     private static final Set<String> YES_WORDS = Set.of("si", "confirmo", "confirmar", "confirma", "dale", "ok", "okay",
             "de", "acuerdo", "acepto", "correcto", "hazlo", "claro", "por", "favor", "publicalo", "aceptala",
-            "yes", "confirm", "sure", "please", "do", "it", "i");
+            "adelante", "listo", "va", "vale", "perfecto", "procede", "cancelalo", "cancelala", "envialo", "guardalo",
+            "registralo", "marcalo", "califica", "reportalo", "solicitalo", "pidelo", "todo", "bien",
+            "yes", "confirm", "sure", "please", "do", "it", "i", "go", "ahead");
     private static final Set<String> NO_WORDS = Set.of("no", "cancela", "cancelar", "cancelo", "mejor", "olvidalo",
             "gracias", "nada", "cancel", "nope", "thanks");
 
@@ -70,7 +73,32 @@ public class AgentService {
                 .orElse("NO tiene vehículo registrado");
 
         // El agente responde con un objeto (salida estructurada), no con texto libre
-        ChatResponse response = chatClient.prompt()
+        ChatResponse response = ask(username, user, todayText, vehicleText, message);
+
+        // Si dice que hizo o preparó una acción sin llamar a ninguna tool, se le pide una vez más que la use
+        if (!tracker.usedAnyTool() && claimsAction(response.action())) {
+            log.warn("El modelo reportó una acción sin llamar a ninguna tool: se reintenta una vez");
+            response = ask(username, user, todayText, vehicleText, message
+                    + "\n\n(Para esto debes llamar a la herramienta que corresponde con todos los datos; no respondas sin llamarla.)");
+        }
+
+        // Control: action es lo que de verdad hizo la tool, no lo que escribió el modelo
+        ActionResult realAction = tracker.getLastAction();
+        String text = response.message();
+        if (!tracker.usedAnyTool() && claimsAction(response.action())) {
+            log.warn("El modelo volvió a reportar una acción sin ejecutar ninguna tool");
+            text = language.text(username,
+                    "No pude completar la acción. Repite tu pedido con todos los datos, por favor.",
+                    "I couldn't complete the action. Please repeat your request with all the details.");
+        }
+        // Las tarjetas de viaje solo salen de una búsqueda real (no de "mis viajes" ni inventadas)
+        List<TripSummary> trips = tracker.getQueried().contains("searchTrips") && response.trips() != null
+                ? response.trips() : List.of();
+        return new ChatResponse(text, trips, localized(username, realAction));
+    }
+
+    private ChatResponse ask(String username, User user, String todayText, String vehicleText, String message) {
+        return chatClient.prompt()
                 .system(s -> s.param("today", todayText)
                         .param("name", user.getFullName())
                         .param("role", user.getRole().name())
@@ -80,18 +108,6 @@ public class AgentService {
                 .advisors(a -> a.param(ChatMemory.CONVERSATION_ID, username))
                 .call()
                 .entity(ChatResponse.class);
-
-        // Control: action es lo que de verdad hizo la tool, no lo que escribió el modelo
-        ActionResult realAction = tracker.getLastAction();
-        String text = response.message();
-        if (realAction == null && claimsAction(response.action())) {
-            // El modelo dijo que ejecutó o preparó una acción sin llamar a la tool: no se hizo nada
-            log.warn("El modelo reportó una acción sin ejecutar ninguna tool");
-            text = language.text(username,
-                    "No pude completar la acción. Repite tu pedido, por favor.",
-                    "I couldn't complete the action. Please repeat your request.");
-        }
-        return new ChatResponse(text, response.trips(), localized(username, realAction));
     }
 
     // Botón "Nueva conversación": borra la memoria de este usuario
