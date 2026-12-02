@@ -6,6 +6,8 @@ import com.rutau.dto.request.TripRequestDTO;
 import com.rutau.dto.response.SeatRequestResponseDTO;
 import com.rutau.dto.response.TripResponseDTO;
 import com.rutau.exception.BusinessRuleException;
+import com.rutau.exception.ConflictException;
+import com.rutau.exception.ResourceNotFoundException;
 import com.rutau.model.RequestStatus;
 import com.rutau.model.TripStatus;
 import com.rutau.service.SeatRequestService;
@@ -300,6 +302,7 @@ public class DriverAgentTools {
             """)
     public List<PendingRequest> myPendingRequests() {
         requireStudent();
+        tracker.queried("myPendingRequests");
         return findPending(null, null);
     }
 
@@ -384,6 +387,10 @@ public class DriverAgentTools {
     public ActionResult execute(PendingAction p) {
         requireStudent();
         try {
+            // Acciones de cuenta (cancelar, marcar realizado, calificar, vehículo, reportar)
+            if (p.run() != null) {
+                return p.run().get();
+            }
             if (SEAT.equals(p.type())) {
                 SeatRequestResponseDTO saved = seatRequestService.request(p.seat());
                 return new ActionResult(SEAT, "DONE", p.summary(), saved.id());
@@ -420,7 +427,10 @@ public class DriverAgentTools {
 
     // Las excepciones de los servicios traen una clave de i18n: se traduce para que el modelo la explique
     private ActionResult error(String type, RuntimeException ex) {
-        Object[] args = ex instanceof BusinessRuleException b ? b.getArgs() : new Object[0];
+        Object[] args = ex instanceof BusinessRuleException b ? b.getArgs()
+                : ex instanceof ConflictException c ? c.getArgs()
+                : ex instanceof ResourceNotFoundException n ? n.getArgs()
+                : new Object[0];
         return new ActionResult(type, "ERROR", messages.get(ex.getMessage(), args), null);
     }
 
