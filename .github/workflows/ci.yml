@@ -1,0 +1,55 @@
+# CI de RutaU API (Web Services)
+# Cada push o Pull Request a main/develop compila el proyecto y ejecuta las pruebas.
+# El despliegue (CD) lo hace Render automáticamente cuando main cambia (render.yaml).
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+
+    # Base de datos PostgreSQL temporal solo para las pruebas
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: rutau_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    # Valores de prueba (no son las claves reales; las reales están solo en Render)
+    env:
+      DB_URL: jdbc:postgresql://localhost:5432/rutau_test
+      DB_USERNAME: postgres
+      DB_PASSWORD: postgres
+      JWT_SECRET: clave-solo-para-ci-clave-solo-para-ci-0123456789
+      ADMIN_PASSWORD: admin-solo-para-ci
+      AI_API_KEY: dummy-key-ci
+      MCP_ENABLED: "false"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Build y pruebas
+        run: mvn -B verify
+
+      - name: Construir la imagen Docker (misma que usa Render)
+        run: docker build -t rutau-api:ci .
